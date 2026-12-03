@@ -1,0 +1,6 @@
+{
+  "name": "GrammaLab",
+  "description": "AI-powered interactive grammar test generator with interlinear transcription, word-by-word translations, shareable test links, and progress tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
