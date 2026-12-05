@@ -101,6 +101,7 @@ export interface GrammarTest {
   providerUsed: 'gemini-batch' | 'gemini-instant';
   createdAt: string;
   questions: GrammarQuestion[];
+  selectedGrammarRules?: string[];
   uiStrings?: Partial<TestUiStrings>;
 }
 
@@ -133,6 +134,7 @@ export interface GenerateTestRequest {
   defaultViewCount: number;
   vocabularyText: string;
   includeExceptions: boolean;
+  selectedGrammarRules?: string[];
   geminiModel?: GeminiModelId;
   generationMode?: GenerationMode;
 }

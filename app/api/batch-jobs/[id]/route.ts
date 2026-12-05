@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { cancelGrammarTestBatch, pollGrammarTestBatch } from '@/lib/ai-generator';
 import { getBatchJobFromDisk, getTestFromDisk, isValidResourceId } from '@/lib/storage';
 
+export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
+
 export async function GET(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }

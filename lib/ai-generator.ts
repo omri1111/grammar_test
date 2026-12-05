@@ -160,11 +160,11 @@ function parseVocabularyList(vocabularyText: string): string[] {
     .slice(0, 80);
 }
 
-function computeBatchSizes(totalRequested: number): number[] {
+function computeBatchSizes(totalRequested: number, maxChunkSize = 15): number[] {
   const sizes: number[] = [];
   let remaining = totalRequested;
   while (remaining > 0) {
-    const size = Math.min(15, remaining);
+    const size = Math.min(maxChunkSize, remaining);
     sizes.push(size);
     remaining -= size;
   }
@@ -204,6 +204,21 @@ HEBREW NIKUD REQUIREMENT:
 Because the learning language is Hebrew, you MUST write EVERY Hebrew word in "tokens" (every non-blank "word") AND EVERY answer option ("text" in "options") with full, accurate modern Israeli Hebrew nikud (vowel points and dagesh/shin-sin dots, e.g. הוּא, קוֹרֵא, סֵפֶר, בַּבֹּקֶר). Never omit nikud on Hebrew words or answer choices.`
     : '';
 
+  const selectedRules = (req.selectedGrammarRules ?? []).map((r) => r.trim()).filter(Boolean);
+  const selectedRulesSection =
+    selectedRules.length > 0
+      ? `
+SELECTED GRAMMAR CURRICULUM RULES (STRICT SCOPE):
+The learner specifically selected the following grammar tree branches/sub-rules to practice:
+${selectedRules.map((rule, idx) => `${idx + 1}. ${rule}`).join('\n')}
+
+STRICT CURRICULUM COMPLIANCE:
+- Every single question in this batch MUST directly test one of the exact sub-rules listed above.
+- Strictly honor every narrowing constraint in each path (for example, if only Masculine is selected inside specific Russian cases, test ONLY Masculine nouns/adjectives/forms in those exact cases—do NOT test Feminine, Neuter, Plural, or unselected cases; if a specific Hebrew Binyan, tense, and person/gender is selected, test ONLY that exact combination).
+- Distribute questions as evenly as possible across all ${selectedRules.length} selected sub-rules so every chosen branch is practiced.
+- In each question's "grammarNote", name the specific selected sub-rule being tested (written naturally in ${req.speakingLanguage}).`
+      : '';
+
   return `You are an expert applied linguist and language teacher creating a multiple-choice fill-in-the-blank grammar test.
 
 TARGET CONFIGURATION:
@@ -218,6 +233,7 @@ TARGET CONFIGURATION:
 ${vocabSection}
 
 ${exceptionsSection}
+${selectedRulesSection}
 ${hebrewNikudSection}
 
 STRICT PEDAGOGICAL & STRUCTURAL RULES:
@@ -444,6 +460,10 @@ function assembleGrammarTest(
     isRtl: isRtlLanguage(req.learningLanguage),
     level: req.level,
     includeExceptions: Boolean(req.includeExceptions),
+    selectedGrammarRules:
+      req.selectedGrammarRules && req.selectedGrammarRules.length > 0
+        ? req.selectedGrammarRules
+        : undefined,
     vocabularyList,
     totalQuestions: actualTotal,
     defaultViewCount: actualDefaultView,
@@ -463,7 +483,7 @@ export async function generateGrammarTestInstant(req: GenerateTestRequest): Prom
   const model = resolveGeminiModel(req.geminiModel);
   const totalRequested = Math.max(3, Math.min(40, Math.round(req.totalQuestions)));
   const vocabList = parseVocabularyList(req.vocabularyText);
-  const batchSizes = computeBatchSizes(totalRequested);
+  const batchSizes = computeBatchSizes(totalRequested, 10);
   const needsCustomUiStrings = !hasBuiltinUiTranslation(req.speakingLanguage);
 
   const batchPromises = batchSizes.map(async (size, index) => {
@@ -476,7 +496,11 @@ export async function generateGrammarTestInstant(req: GenerateTestRequest): Prom
       scenario,
       includeUiStrings
     );
-    const userPrompt = `Generate exactly ${size} unique fill-in-the-blank grammar questions for "${req.subject}" (${req.learningLanguage} for ${req.speakingLanguage} speakers, CEFR ${req.level}). Batch ${index + 1} of ${batchSizes.length}. Focus on ${scenario}.`;
+    const rulesHint =
+      req.selectedGrammarRules && req.selectedGrammarRules.length > 0
+        ? ` Strictly target ONLY these selected grammar rules: ${req.selectedGrammarRules.join('; ')}.`
+        : '';
+    const userPrompt = `Generate exactly ${size} unique fill-in-the-blank grammar questions for "${req.subject}" (${req.learningLanguage} for ${req.speakingLanguage} speakers, CEFR ${req.level}).${rulesHint} Batch ${index + 1} of ${batchSizes.length}. Focus on ${scenario}.`;
 
     const runOnce = async () => {
       const response = await ai.models.generateContent({
@@ -528,7 +552,11 @@ export async function submitGrammarTestBatch(req: GenerateTestRequest): Promise<
       scenario,
       includeUiStrings
     );
-    const userPrompt = `Generate exactly ${size} unique fill-in-the-blank grammar questions for "${req.subject}" (${req.learningLanguage} for ${req.speakingLanguage} speakers, CEFR ${req.level}). Batch ${index + 1} of ${batchSizes.length}. Focus on ${scenario}.`;
+    const rulesHint =
+      req.selectedGrammarRules && req.selectedGrammarRules.length > 0
+        ? ` Strictly target ONLY these selected grammar rules: ${req.selectedGrammarRules.join('; ')}.`
+        : '';
+    const userPrompt = `Generate exactly ${size} unique fill-in-the-blank grammar questions for "${req.subject}" (${req.learningLanguage} for ${req.speakingLanguage} speakers, CEFR ${req.level}).${rulesHint} Batch ${index + 1} of ${batchSizes.length}. Focus on ${scenario}.`;
 
     return {
       contents: userPrompt,

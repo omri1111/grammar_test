@@ -17,6 +17,8 @@ import {
   X,
 } from 'lucide-react';
 import { LanguageCombobox } from './language-combobox';
+import { GrammarTreeSelector } from './grammar-tree-selector';
+import { flattenLeafPaths, getGrammarTreeForLanguage } from '@/lib/grammar-trees';
 import { CEFR_LEVELS, EXAMPLE_PRESETS, GEMINI_MODELS, stripHebrewNikud } from '@/lib/languages';
 import {
   BatchJobRecord,
@@ -68,6 +70,44 @@ function formatBatchState(state: string): string {
   }
 }
 
+async function safeParseJson<T>(
+  res: Response
+): Promise<{ data: T | null; fallbackError: string | null }> {
+  const rawText = await res.text();
+  const trimmed = rawText.trim();
+
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      return { data: JSON.parse(trimmed) as T, fallbackError: null };
+    } catch {
+      // Fall through to structured error message below
+    }
+  }
+
+  const looksLikeHtml =
+    trimmed.toLowerCase().startsWith('<!doctype') || trimmed.toLowerCase().startsWith('<html');
+
+  if (res.status === 401 || res.status === 403 || (looksLikeHtml && res.redirected)) {
+    return {
+      data: null,
+      fallbackError: 'Your session expired. Please refresh the page and try again.',
+    };
+  }
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    return {
+      data: null,
+      fallbackError:
+        'The server timed out before completing the request. Try Batch API mode or fewer questions.',
+    };
+  }
+  return {
+    data: null,
+    fallbackError: looksLikeHtml
+      ? `Server returned an unexpected HTML page (HTTP ${res.status}). Please refresh the page and try again.`
+      : `Unexpected server response (HTTP ${res.status}). Please try again.`,
+  };
+}
+
 const PREVIEW_TOKENS = [
   { word: 'הוּא', transcription: 'hu', translation: 'he', isBlank: false },
   { word: '____', transcription: '', translation: 'reads', isBlank: true },
@@ -89,17 +129,14 @@ export function TestGenerator({
 }: TestGeneratorProps) {
   const [learningLanguage, setLearningLanguage] = useState('Hebrew');
   const [speakingLanguage, setSpeakingLanguage] = useState('English');
-  const [subject, setSubject] = useState("Present Tense — Binyan Pa'al");
-  const [prompt, setPrompt] = useState(
-    "Generate a test to teach Hebrew present tense Binyan Pa'al verbs across masculine/feminine singular and plural subjects with natural everyday sentences."
-  );
+  const [subject, setSubject] = useState('');
+  const [prompt, setPrompt] = useState('');
   const [level, setLevel] = useState<CEFRLevel>('A1');
   const [totalQuestions, setTotalQuestions] = useState(20);
   const [defaultViewCount, setDefaultViewCount] = useState(10);
-  const [vocabularyText, setVocabularyText] = useState(
-    'לכתוב, לאכול, לשתות, לקרוא, ללמוד, ספר, מים, בוקר, קפה'
-  );
+  const [vocabularyText, setVocabularyText] = useState('');
   const [includeExceptions, setIncludeExceptions] = useState(false);
+  const [selectedRuleIds, setSelectedRuleIds] = useState<string[]>([]);
   const [geminiModel, setGeminiModel] = useState<GeminiModelId>(GEMINI_MODELS[0].id);
   const [generationMode, setGenerationMode] = useState<GenerationMode>('batch');
 
@@ -166,11 +203,12 @@ export function TestGenerator({
       if (manual) setPollingJobId(jobId);
       try {
         const res = await fetch(`/api/batch-jobs/${jobId}`);
-        const data = (await res.json()) as {
+        const { data } = await safeParseJson<{
           batchJob?: BatchJobRecord;
           test?: GrammarTest | null;
           error?: string;
-        };
+        }>(res);
+        if (!data) return;
         if (data.batchJob) {
           const updatedJob = data.batchJob;
           setBatchJobs((prev) =>
@@ -193,8 +231,8 @@ export function TestGenerator({
     setPollingJobId(jobId);
     try {
       const res = await fetch(`/api/batch-jobs/${jobId}`, { method: 'DELETE' });
-      const data = (await res.json()) as { batchJob?: BatchJobRecord };
-      if (data.batchJob) {
+      const { data } = await safeParseJson<{ batchJob?: BatchJobRecord }>(res);
+      if (data?.batchJob) {
         const updated = data.batchJob;
         setBatchJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
       }
@@ -226,6 +264,20 @@ export function TestGenerator({
       .filter(Boolean).length;
   }, [vocabularyText]);
 
+  const selectedGrammarRules = useMemo(() => {
+    const pathMap = flattenLeafPaths(getGrammarTreeForLanguage(learningLanguage));
+    return selectedRuleIds
+      .map((id) => pathMap.get(id)?.pathLabel)
+      .filter((label): label is string => Boolean(label));
+  }, [learningLanguage, selectedRuleIds]);
+
+  const handleLearningLanguageChange = (nextLang: string) => {
+    if (nextLang.trim().toLowerCase() !== learningLanguage.trim().toLowerCase()) {
+      setSelectedRuleIds([]);
+    }
+    setLearningLanguage(nextLang);
+  };
+
   const handleTotalQuestionsChange = (nextTotal: number) => {
     const clamped = Math.max(3, Math.min(40, nextTotal));
     setTotalQuestions(clamped);
@@ -242,6 +294,7 @@ export function TestGenerator({
   const swapLanguages = () => {
     setLearningLanguage(speakingLanguage);
     setSpeakingLanguage(learningLanguage);
+    setSelectedRuleIds([]);
   };
 
   const applyPreset = (presetIndex: number) => {
@@ -256,6 +309,16 @@ export function TestGenerator({
     setIncludeExceptions(p.includeExceptions);
     setTotalQuestions(p.totalQuestions);
     setDefaultViewCount(p.defaultViewCount);
+    setSelectedRuleIds(
+      presetIndex === 0
+        ? [
+            'he_paal_pres_masc_sg',
+            'he_paal_pres_fem_sg',
+            'he_paal_pres_masc_pl',
+            'he_paal_pres_fem_pl',
+          ]
+        : []
+    );
     setErrorMessage(null);
   };
 
@@ -282,8 +345,10 @@ export function TestGenerator({
     e.preventDefault();
     setErrorMessage(null);
 
-    if (!subject.trim() && !prompt.trim()) {
-      setErrorMessage('Enter a grammar subject or prompt describing what to generate.');
+    if (!subject.trim() && !prompt.trim() && selectedGrammarRules.length === 0) {
+      setErrorMessage(
+        'Select at least one grammar rule from the tree or enter a subject / prompt.'
+      );
       return;
     }
 
@@ -302,17 +367,22 @@ export function TestGenerator({
           defaultViewCount,
           vocabularyText,
           includeExceptions,
+          selectedGrammarRules,
           geminiModel,
           generationMode,
         }),
       });
 
-      const payload = (await response.json()) as {
+      const { data: payload, fallbackError } = await safeParseJson<{
         mode?: GenerationMode;
         test?: GrammarTest;
         batchJob?: BatchJobRecord;
         error?: string;
-      };
+      }>(response);
+
+      if (!payload) {
+        throw new Error(fallbackError || 'Could not generate grammar test.');
+      }
 
       if (!response.ok) {
         throw new Error(payload.error || 'Could not generate grammar test.');
@@ -402,7 +472,7 @@ export function TestGenerator({
                 label="Learning Language"
                 helperText="Tested"
                 value={learningLanguage}
-                onChange={setLearningLanguage}
+                onChange={handleLearningLanguageChange}
                 placeholder="e.g. Hebrew, Spanish..."
               />
 
@@ -424,22 +494,35 @@ export function TestGenerator({
               />
             </div>
 
+            {/* Hierarchical Language Grammar Tree */}
+            <GrammarTreeSelector
+              learningLanguage={learningLanguage}
+              selectedLeafIds={selectedRuleIds}
+              onChangeSelectedLeafIds={setSelectedRuleIds}
+            />
+
             {/* Subject & Prompt */}
             <div className="space-y-4">
               <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="grammar-subject"
-                  className="text-sm font-semibold text-slate-800 dark:text-slate-200"
-                >
-                  Grammar Subject
-                </label>
+                <div className="flex items-baseline justify-between gap-2">
+                  <label
+                    htmlFor="grammar-subject"
+                    className="text-sm font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    Grammar Subject
+                  </label>
+                  {selectedGrammarRules.length > 0 && (
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      Optional when tree rules are selected
+                    </span>
+                  )}
+                </div>
                 <input
                   id="grammar-subject"
                   type="text"
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
                   placeholder="e.g. Present tense Binyan Pa'al"
-                  required
                   className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-sky-500"
                 />
               </div>
@@ -1100,6 +1183,14 @@ export function TestGenerator({
                 <dt className="text-slate-500 dark:text-slate-400">Random Sampling</dt>
                 <dd className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
                   {defaultViewCount} drawn from {totalQuestions}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between py-2.5">
+                <dt className="text-slate-500 dark:text-slate-400">Grammar Tree Rules</dt>
+                <dd className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
+                  {selectedGrammarRules.length > 0
+                    ? `${selectedGrammarRules.length} ${selectedGrammarRules.length === 1 ? 'rule' : 'rules'} selected`
+                    : 'Free-text subject'}
                 </dd>
               </div>
               <div className="flex items-center justify-between py-2.5">

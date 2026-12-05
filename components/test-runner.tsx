@@ -190,7 +190,7 @@ export function TestRunner({ testId, initialTest, initialAttempts }: TestRunnerP
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(attempt),
         });
-        if (res.ok) {
+        if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
           const data = (await res.json()) as { attempts?: TestAttempt[] };
           if (Array.isArray(data.attempts)) {
             setPastAttempts(mergeAttempts(data.attempts, updatedLocal));

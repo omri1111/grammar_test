@@ -7,6 +7,9 @@ import {
 import { saveTestToDisk } from '@/lib/storage';
 import { CEFRLevel, GenerateTestRequest, GenerationMode } from '@/lib/types';
 
+export const dynamic = 'force-dynamic';
+export const maxDuration = 120;
+
 const VALID_LEVELS = new Set<CEFRLevel>(['A1', 'A2', 'B1', 'B2', 'C1', 'C2']);
 
 export async function POST(req: NextRequest) {
@@ -22,13 +25,22 @@ export async function POST(req: NextRequest) {
     const defaultViewCount = Number(body.defaultViewCount ?? Math.min(10, totalQuestions));
     const vocabularyText = String(body.vocabularyText ?? '').slice(0, 2000);
     const includeExceptions = Boolean(body.includeExceptions);
+    const selectedGrammarRules = Array.isArray(body.selectedGrammarRules)
+      ? body.selectedGrammarRules
+          .map((item) => String(item ?? '').trim())
+          .filter(Boolean)
+          .slice(0, 60)
+      : [];
     const geminiModel = resolveGeminiModel(body.geminiModel);
     const generationMode: GenerationMode =
       body.generationMode === 'instant' ? 'instant' : 'batch';
 
-    if (!subject && !prompt) {
+    if (!subject && !prompt && selectedGrammarRules.length === 0) {
       return NextResponse.json(
-        { error: 'Please provide a grammar subject or prompt describing what to test.' },
+        {
+          error:
+            'Please select at least one grammar rule from the tree or provide a subject / prompt.',
+        },
         { status: 400 }
       );
     }
@@ -55,9 +67,27 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const derivedSubjectFromRules =
+      selectedGrammarRules.length > 0
+        ? selectedGrammarRules.length <= 2
+          ? selectedGrammarRules
+              .map((rule) => rule.split(' › ').slice(-2).join(' — '))
+              .join(' & ')
+          : `${selectedGrammarRules[0].split(' › ').slice(-2).join(' — ')} + ${
+              selectedGrammarRules.length - 1
+            } more rules`
+        : '';
+
+    const finalSubject = subject || derivedSubjectFromRules || prompt.slice(0, 60);
+    const finalPrompt =
+      prompt ||
+      (selectedGrammarRules.length > 0
+        ? `Generate targeted grammar exercises covering these exact ${learningLanguage} rules: ${selectedGrammarRules.join('; ')}.`
+        : finalSubject);
+
     const requestPayload: GenerateTestRequest = {
-      subject: subject || prompt.slice(0, 60),
-      prompt: prompt || subject,
+      subject: finalSubject,
+      prompt: finalPrompt,
       learningLanguage,
       speakingLanguage,
       level,
@@ -65,6 +95,7 @@ export async function POST(req: NextRequest) {
       defaultViewCount,
       vocabularyText,
       includeExceptions,
+      selectedGrammarRules: selectedGrammarRules.length > 0 ? selectedGrammarRules : undefined,
       geminiModel,
       generationMode,
     };
