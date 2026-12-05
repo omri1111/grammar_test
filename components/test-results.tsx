@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import Link from 'next/link';
 import { motion } from 'motion/react';
 import {
   Check,
@@ -11,9 +10,9 @@ import {
   TrendingUp,
   XCircle,
   Clock,
-  ArrowLeft,
   Eye,
   EyeOff,
+  User,
 } from 'lucide-react';
 import {
   GrammarQuestion,
@@ -27,6 +26,7 @@ import { formatUi } from '@/lib/test-i18n';
 
 interface TestResultsProps {
   test: GrammarTest;
+  studentName?: string;
   ui: TestUiStrings;
   isUiRtl: boolean;
   showNikud: boolean;
@@ -65,6 +65,7 @@ function formatTimestamp(iso: string): string {
 
 export function TestResults({
   test,
+  studentName,
   ui,
   isUiRtl,
   showNikud,
@@ -151,9 +152,22 @@ export function TestResults({
       <section className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-center">
           <div className="lg:col-span-7">
-            <p className={`text-sm font-semibold ${outcomeTone.textClass}`}>
-              {outcomeTone.label}
-            </p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <p className={`text-sm font-semibold ${outcomeTone.textClass}`}>
+                {outcomeTone.label}
+              </p>
+              {studentName && (
+                <>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                    ·
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-300">
+                    <User className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                    <span>{studentName}</span>
+                  </span>
+                </>
+              )}
+            </div>
             <div className="mt-2 flex flex-wrap items-baseline gap-4">
               <span className="font-display text-5xl font-bold tracking-tight tabular-nums text-slate-950 sm:text-6xl dark:text-slate-50">
                 {latestAttempt.scorePercent}%
@@ -546,19 +560,6 @@ export function TestResults({
           )}
         </section>
       )}
-
-      <div className="flex justify-start">
-        <Link
-          href="/"
-          className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 transition-colors hover:text-slate-950 dark:text-slate-400 dark:hover:text-white"
-        >
-          <ArrowLeft
-            className={`h-4 w-4 ${isUiRtl ? 'rotate-180' : ''}`}
-            aria-hidden="true"
-          />
-          <span>{ui.generateAnother}</span>
-        </Link>
-      </div>
     </motion.div>
   );
 }

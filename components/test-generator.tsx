@@ -21,6 +21,7 @@ import { GrammarTreeSelector } from './grammar-tree-selector';
 import { flattenLeafPaths, getGrammarTreeForLanguage } from '@/lib/grammar-trees';
 import { CEFR_LEVELS, EXAMPLE_PRESETS, GEMINI_MODELS, stripHebrewNikud } from '@/lib/languages';
 import {
+  AiProvider,
   BatchJobRecord,
   CEFRLevel,
   GeminiModelId,
@@ -29,6 +30,7 @@ import {
   TestSummary,
 } from '@/lib/types';
 import { getLocalTestSummaries, saveLocalTest } from '@/lib/client-storage';
+import { sanitizeStudentName } from '@/lib/student';
 
 interface TestGeneratorProps {
   initialServerTests: TestSummary[];
@@ -137,8 +139,11 @@ export function TestGenerator({
   const [vocabularyText, setVocabularyText] = useState('');
   const [includeExceptions, setIncludeExceptions] = useState(false);
   const [selectedRuleIds, setSelectedRuleIds] = useState<string[]>([]);
+  const [aiProvider, setAiProvider] = useState<AiProvider>('gemini');
   const [geminiModel, setGeminiModel] = useState<GeminiModelId>(GEMINI_MODELS[0].id);
-  const [generationMode, setGenerationMode] = useState<GenerationMode>('batch');
+  const [openrouterModel, setOpenrouterModel] = useState('google/gemini-2.5-flash-lite');
+  const [generationMode, setGenerationMode] = useState<GenerationMode>('instant');
+  const [shareStudentName, setShareStudentName] = useState('');
 
   // Preview toggles so users can test the interlinear experience right away
   const [previewTranscription, setPreviewTranscription] = useState(true);
@@ -148,6 +153,7 @@ export function TestGenerator({
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [generatedTest, setGeneratedTest] = useState<GrammarTest | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [sessionCreatedTests, setSessionCreatedTests] = useState<TestSummary[]>([]);
@@ -322,8 +328,13 @@ export function TestGenerator({
     setErrorMessage(null);
   };
 
-  const copyShareUrl = async (testId: string) => {
-    const fullUrl = `${origin || window.location.origin}/test/${testId}`;
+  const buildTestPath = (testId: string, student?: string) => {
+    const clean = sanitizeStudentName(student);
+    return clean ? `/test/${testId}?st=${encodeURIComponent(clean)}` : `/test/${testId}`;
+  };
+
+  const copyShareUrl = async (testId: string, student?: string) => {
+    const fullUrl = `${origin || window.location.origin}${buildTestPath(testId, student)}`;
     try {
       await navigator.clipboard.writeText(fullUrl);
       setCopiedId(testId);
@@ -344,11 +355,17 @@ export function TestGenerator({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    setFallbackNotice(null);
 
     if (!subject.trim() && !prompt.trim() && selectedGrammarRules.length === 0) {
       setErrorMessage(
         'Select at least one grammar rule from the tree or enter a subject / prompt.'
       );
+      return;
+    }
+
+    if (aiProvider === 'openrouter' && !openrouterModel.trim()) {
+      setErrorMessage('Enter an OpenRouter model string (e.g. google/gemini-2.5-flash-lite).');
       return;
     }
 
@@ -368,7 +385,9 @@ export function TestGenerator({
           vocabularyText,
           includeExceptions,
           selectedGrammarRules,
+          aiProvider,
           geminiModel,
+          openrouterModel: openrouterModel.trim(),
           generationMode,
         }),
       });
@@ -377,6 +396,7 @@ export function TestGenerator({
         mode?: GenerationMode;
         test?: GrammarTest;
         batchJob?: BatchJobRecord;
+        fallbackNotice?: string;
         error?: string;
       }>(response);
 
@@ -398,6 +418,11 @@ export function TestGenerator({
         throw new Error(payload.error || 'Could not generate grammar test.');
       }
 
+      if (payload.fallbackNotice) {
+        setFallbackNotice(payload.fallbackNotice);
+        setGenerationMode('instant');
+      }
+
       registerCompletedTest(payload.test);
     } catch (err) {
       setErrorMessage(
@@ -409,7 +434,7 @@ export function TestGenerator({
   };
 
   const generatedShareUrl = generatedTest
-    ? `${origin}/test/${generatedTest.id}`
+    ? `${origin}${buildTestPath(generatedTest.id, shareStudentName)}`
     : '';
 
   return (
@@ -703,74 +728,170 @@ export function TestGenerator({
               </p>
             </div>
 
-            {/* Direct Google Gemini API Mode & Model Selector */}
+            {/* AI Provider, Mode & Model Selector */}
             <div className="space-y-4 rounded-xl border border-slate-200/80 bg-slate-50/60 p-4 dark:border-slate-800 dark:bg-slate-950/50">
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                    Google Gemini API Mode
+                    AI Provider
                   </span>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Batch API runs asynchronously at 50% lower token cost; Instant returns
-                    immediately.
+                    Use Google Gemini directly or route through OpenRouter with any model string.
                   </p>
                 </div>
                 <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1 self-start sm:self-auto dark:bg-slate-800">
                   <button
                     type="button"
-                    onClick={() => setGenerationMode('batch')}
+                    onClick={() => setAiProvider('gemini')}
                     className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                      generationMode === 'batch'
+                      aiProvider === 'gemini'
                         ? 'bg-white text-sky-700 shadow-sm dark:bg-slate-950 dark:text-sky-400'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                     }`}
                   >
-                    Batch API
+                    Google Gemini
                   </button>
                   <button
                     type="button"
-                    onClick={() => setGenerationMode('instant')}
+                    onClick={() => setAiProvider('openrouter')}
                     className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                      generationMode === 'instant'
+                      aiProvider === 'openrouter'
                         ? 'bg-white text-sky-700 shadow-sm dark:bg-slate-950 dark:text-sky-400'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                     }`}
                   >
-                    Instant
+                    OpenRouter
                   </button>
                 </div>
               </div>
 
-              <div className="flex flex-col gap-2 border-t border-slate-200/70 pt-3.5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
-                <div>
-                  <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                    Gemini Flash Model
-                  </span>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Direct Google AI API via GEMINI_API_KEY
-                  </p>
-                </div>
-                <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1 self-start sm:self-auto dark:bg-slate-800">
-                  {GEMINI_MODELS.map((m) => {
-                    const active = geminiModel === m.id;
-                    return (
+              {aiProvider === 'gemini' ? (
+                <>
+                  <div className="flex flex-col gap-2 border-t border-slate-200/70 pt-3.5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+                    <div>
+                      <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                        Google Gemini API Mode
+                      </span>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Instant works with free &amp; billed keys. Batch API offers 50% lower cost
+                        on billed keys (auto-falls back to Instant if unavailable).
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1 self-start sm:self-auto dark:bg-slate-800">
                       <button
-                        key={m.id}
                         type="button"
-                        onClick={() => setGeminiModel(m.id)}
-                        className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                          active
-                            ? 'bg-white text-slate-950 shadow-sm dark:bg-slate-950 dark:text-white'
+                        onClick={() => setGenerationMode('instant')}
+                        className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          generationMode === 'instant'
+                            ? 'bg-white text-sky-700 shadow-sm dark:bg-slate-950 dark:text-sky-400'
                             : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                         }`}
                       >
-                        {m.label}
+                        Instant
                       </button>
-                    );
-                  })}
+                      <button
+                        type="button"
+                        onClick={() => setGenerationMode('batch')}
+                        className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          generationMode === 'batch'
+                            ? 'bg-white text-sky-700 shadow-sm dark:bg-slate-950 dark:text-sky-400'
+                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        Batch API
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-2 border-t border-slate-200/70 pt-3.5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+                    <div>
+                      <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                        Gemini Flash Model
+                      </span>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Direct Google AI API via server GEMINI_API_KEY
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1 self-start sm:self-auto dark:bg-slate-800">
+                      {GEMINI_MODELS.map((m) => {
+                        const active = geminiModel === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => setGeminiModel(m.id)}
+                            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                              active
+                                ? 'bg-white text-slate-950 shadow-sm dark:bg-slate-950 dark:text-white'
+                                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-3 border-t border-slate-200/70 pt-3.5 dark:border-slate-800">
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <label
+                        htmlFor="openrouter-model"
+                        className="text-sm font-semibold text-slate-800 dark:text-slate-200"
+                      >
+                        OpenRouter Model String
+                      </label>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        Uses server OPENROUTER_API_KEY
+                      </span>
+                    </div>
+                    <input
+                      id="openrouter-model"
+                      type="text"
+                      value={openrouterModel}
+                      onChange={(e) => setOpenrouterModel(e.target.value)}
+                      placeholder="e.g. google/gemini-2.5-flash-lite"
+                      className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 transition-colors focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-sky-500"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs text-slate-500 dark:text-slate-400">Quick fill:</span>
+                    {[
+                      'google/gemini-2.5-flash-lite',
+                      'google/gemini-2.5-flash',
+                      'openai/gpt-4o-mini',
+                      'anthropic/claude-3.5-haiku',
+                    ].map((presetModel) => (
+                      <button
+                        key={presetModel}
+                        type="button"
+                        onClick={() => setOpenrouterModel(presetModel)}
+                        className={`rounded-md border px-2 py-1 font-mono text-[11px] transition-colors whitespace-nowrap ${
+                          openrouterModel === presetModel
+                            ? 'border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                            : 'border-slate-200 bg-white text-slate-600 hover:border-sky-300 hover:text-sky-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-sky-600'
+                        }`}
+                      >
+                        {presetModel}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
+
+            {/* Batch-to-Instant Auto Fallback Notice */}
+            {fallbackNotice && (
+              <div
+                role="status"
+                className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{fallbackNotice}</span>
+              </div>
+            )}
 
             {/* Error Alert */}
             {errorMessage && (
@@ -793,17 +914,21 @@ export function TestGenerator({
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   <span>
-                    {generationMode === 'batch'
-                      ? `Submitting ${totalQuestions}-question batch job to Gemini...`
-                      : `Generating ${totalQuestions} questions with interlinear glosses...`}
+                    {aiProvider === 'openrouter'
+                      ? `Generating ${totalQuestions} questions via OpenRouter...`
+                      : generationMode === 'batch'
+                        ? `Submitting ${totalQuestions}-question batch job to Gemini...`
+                        : `Generating ${totalQuestions} questions with interlinear glosses...`}
                   </span>
                 </>
               ) : (
                 <>
                   <span>
-                    {generationMode === 'batch'
-                      ? 'Submit Gemini Batch Job'
-                      : 'Generate Shareable Grammar Test'}
+                    {aiProvider === 'openrouter'
+                      ? 'Generate Test with OpenRouter'
+                      : generationMode === 'batch'
+                        ? 'Submit Gemini Batch Job'
+                        : 'Generate Shareable Grammar Test'}
                   </span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </>
@@ -944,46 +1069,66 @@ export function TestGenerator({
                   <span>{generatedTest.includeExceptions ? 'Exceptions on' : 'Regular rules'}</span>
                 </div>
 
-                {/* Shareable URL Box */}
-                <div className="mt-5">
-                  <label
-                    htmlFor="share-url-input"
-                    className="text-xs font-semibold text-slate-700 dark:text-slate-300"
-                  >
-                    Shareable Test Link
-                  </label>
-                  <div className="mt-1.5 flex items-center gap-2">
-                    <input
-                      id="share-url-input"
-                      type="text"
-                      readOnly
-                      value={generatedShareUrl}
-                      onFocus={(e) => e.target.select()}
-                      className="h-11 min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 font-mono text-xs text-slate-800 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => copyShareUrl(generatedTest.id)}
-                      className="inline-flex h-11 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-950 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                {/* Optional Student Tag (?st=) + Shareable URL Box */}
+                <div className="mt-5 space-y-3">
+                  <div className="flex flex-col gap-1.5">
+                    <label
+                      htmlFor="share-student-input"
+                      className="text-xs font-semibold text-slate-700 dark:text-slate-300"
                     >
-                      {copiedId === generatedTest.id ? (
-                        <>
-                          <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                          <span>Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-4 w-4" />
-                          <span>Copy Link</span>
-                        </>
-                      )}
-                    </button>
+                      Student Name (optional — appends ?st= for per-student progress)
+                    </label>
+                    <input
+                      id="share-student-input"
+                      type="text"
+                      value={shareStudentName}
+                      onChange={(e) => setShareStudentName(e.target.value)}
+                      placeholder="e.g. omri"
+                      maxLength={40}
+                      className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-sky-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="share-url-input"
+                      className="text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      Shareable Student Link
+                    </label>
+                    <div className="mt-1.5 flex items-center gap-2">
+                      <input
+                        id="share-url-input"
+                        type="text"
+                        readOnly
+                        value={generatedShareUrl}
+                        onFocus={(e) => e.target.select()}
+                        className="h-11 min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 font-mono text-xs text-slate-800 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => copyShareUrl(generatedTest.id, shareStudentName)}
+                        className="inline-flex h-11 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-950 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                      >
+                        {copiedId === generatedTest.id ? (
+                          <>
+                            <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-4 w-4" />
+                            <span>Copy Link</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </div>
 
                 <div className="mt-5 flex flex-col gap-2.5 sm:flex-row">
                   <Link
-                    href={`/test/${generatedTest.id}`}
+                    href={buildTestPath(generatedTest.id, shareStudentName)}
                     className="flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-sky-700 whitespace-nowrap dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
                   >
                     <span>Start Test Now</span>

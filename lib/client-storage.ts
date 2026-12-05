@@ -52,12 +52,18 @@ export function getLocalTestSummaries(): TestSummary[] {
   }
 }
 
+function buildAttemptsStorageKey(testId: string, studentKey?: string): string {
+  const normalized = (studentKey ?? '').trim();
+  return normalized ? `${ATTEMPTS_PREFIX}${testId}__st_${normalized}` : `${ATTEMPTS_PREFIX}${testId}`;
+}
+
 export function saveLocalAttempt(attempt: TestAttempt): TestAttempt[] {
   if (typeof window === 'undefined') return [attempt];
   try {
-    const existing = getLocalAttemptsForTest(attempt.testId);
+    const storageKey = buildAttemptsStorageKey(attempt.testId, attempt.studentKey);
+    const existing = getLocalAttemptsForTest(attempt.testId, attempt.studentKey);
     const next = [attempt, ...existing.filter((a) => a.id !== attempt.id)].slice(0, 50);
-    window.localStorage.setItem(`${ATTEMPTS_PREFIX}${attempt.testId}`, JSON.stringify(next));
+    window.localStorage.setItem(storageKey, JSON.stringify(next));
 
     const allExisting = getAllLocalAttempts();
     const allNext = [attempt, ...allExisting.filter((a) => a.id !== attempt.id)].slice(0, 100);
@@ -68,10 +74,10 @@ export function saveLocalAttempt(attempt: TestAttempt): TestAttempt[] {
   }
 }
 
-export function getLocalAttemptsForTest(testId: string): TestAttempt[] {
+export function getLocalAttemptsForTest(testId: string, studentKey?: string): TestAttempt[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = window.localStorage.getItem(`${ATTEMPTS_PREFIX}${testId}`);
+    const raw = window.localStorage.getItem(buildAttemptsStorageKey(testId, studentKey));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as TestAttempt[]) : [];

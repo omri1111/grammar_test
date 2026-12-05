@@ -10,41 +10,50 @@ interface SiteHeaderProps {
 
 export function SiteHeader({ activePage = 'home' }: SiteHeaderProps) {
   const { theme, toggleTheme } = useTheme();
+  const isStudentTestView = activePage === 'test';
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800/80 dark:bg-[#0B1120]/90">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
         {/* Zone 1: Brand Wordmark */}
-        <Link
-          href="/"
-          className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 dark:text-slate-50"
-        >
-          GrammaLab
-        </Link>
+        {isStudentTestView ? (
+          <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 select-none dark:text-slate-50">
+            GrammaLab
+          </span>
+        ) : (
+          <Link
+            href="/"
+            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 dark:text-slate-50"
+          >
+            GrammaLab
+          </Link>
+        )}
 
-        {/* Zone 2: Clean single-line text navigation */}
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
-          <Link
-            href="/#generator"
-            className="transition-colors hover:text-slate-950 whitespace-nowrap shrink-0 dark:hover:text-white"
-          >
-            Generator
-          </Link>
-          <Link
-            href="/#saved-tests"
-            className="transition-colors hover:text-slate-950 whitespace-nowrap shrink-0 dark:hover:text-white"
-          >
-            Saved Tests
-          </Link>
-          <Link
-            href="/#how-it-works"
-            className="transition-colors hover:text-slate-950 whitespace-nowrap shrink-0 dark:hover:text-white"
-          >
-            How It Works
-          </Link>
-        </nav>
+        {/* Zone 2: Clean single-line text navigation (hidden on student test view) */}
+        {!isStudentTestView && (
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
+            <Link
+              href="/#generator"
+              className="transition-colors hover:text-slate-950 whitespace-nowrap shrink-0 dark:hover:text-white"
+            >
+              Generator
+            </Link>
+            <Link
+              href="/#saved-tests"
+              className="transition-colors hover:text-slate-950 whitespace-nowrap shrink-0 dark:hover:text-white"
+            >
+              Saved Tests
+            </Link>
+            <Link
+              href="/#how-it-works"
+              className="transition-colors hover:text-slate-950 whitespace-nowrap shrink-0 dark:hover:text-white"
+            >
+              How It Works
+            </Link>
+          </nav>
+        )}
 
-        {/* Zone 3: Theme Toggle / Primary Action */}
+        {/* Zone 3: Theme Toggle */}
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
@@ -64,15 +73,6 @@ export function SiteHeader({ activePage = 'home' }: SiteHeaderProps) {
               </>
             )}
           </button>
-
-          {activePage === 'test' && (
-            <Link
-              href="/#generator"
-              className="inline-flex h-10 items-center rounded-lg bg-sky-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-sky-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 whitespace-nowrap shrink-0 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
-            >
-              Create Test
-            </Link>
-          )}
         </div>
       </div>
     </header>

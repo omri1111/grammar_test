@@ -19,12 +19,21 @@ async function ensureDirs() {
   await fs.mkdir(BATCH_JOBS_DIR, { recursive: true });
 }
 
+function safeResolveInDir(baseDir: string, fileName: string): string {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, fileName);
+  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
+    throw new Error('Invalid resource path');
+  }
+  return resolvedTarget;
+}
+
 export async function saveTestToDisk(test: GrammarTest): Promise<void> {
   if (!isValidResourceId(test.id)) {
     throw new Error('Invalid test ID format');
   }
   await ensureDirs();
-  const filePath = path.join(TESTS_DIR, `${test.id}.json`);
+  const filePath = safeResolveInDir(TESTS_DIR, `${test.id}.json`);
   await fs.writeFile(filePath, JSON.stringify(test, null, 2), 'utf8');
 }
 
@@ -33,7 +42,7 @@ export async function getTestFromDisk(id: string): Promise<GrammarTest | null> {
     return null;
   }
   await ensureDirs();
-  const filePath = path.join(TESTS_DIR, `${id}.json`);
+  const filePath = safeResolveInDir(TESTS_DIR, `${id}.json`);
   try {
     const raw = await fs.readFile(filePath, 'utf8');
     return JSON.parse(raw) as GrammarTest;
@@ -50,7 +59,7 @@ export async function listTestSummariesFromDisk(): Promise<TestSummary[]> {
     for (const file of entries) {
       if (!file.endsWith('.json')) continue;
       try {
-        const raw = await fs.readFile(path.join(TESTS_DIR, file), 'utf8');
+        const raw = await fs.readFile(safeResolveInDir(TESTS_DIR, file), 'utf8');
         const t = JSON.parse(raw) as GrammarTest;
         summaries.push({
           id: t.id,
@@ -76,23 +85,12 @@ export async function listTestSummariesFromDisk(): Promise<TestSummary[]> {
   }
 }
 
-export async function saveAttemptToDisk(attempt: TestAttempt): Promise<void> {
-  if (!isValidResourceId(attempt.testId) || !isValidResourceId(attempt.id)) {
-    throw new Error('Invalid attempt or test ID');
-  }
-  await ensureDirs();
-  const filePath = path.join(ATTEMPTS_DIR, `${attempt.testId}.json`);
-  const existing = await getAttemptsForTestFromDisk(attempt.testId);
-  const deduped = [attempt, ...existing.filter((item) => item.id !== attempt.id)].slice(0, 100);
-  await fs.writeFile(filePath, JSON.stringify(deduped, null, 2), 'utf8');
-}
-
-export async function getAttemptsForTestFromDisk(testId: string): Promise<TestAttempt[]> {
+async function readAllAttemptsForTestRaw(testId: string): Promise<TestAttempt[]> {
   if (!isValidResourceId(testId)) {
     return [];
   }
   await ensureDirs();
-  const filePath = path.join(ATTEMPTS_DIR, `${testId}.json`);
+  const filePath = safeResolveInDir(ATTEMPTS_DIR, `${testId}.json`);
   try {
     const raw = await fs.readFile(filePath, 'utf8');
     const parsed = JSON.parse(raw) as TestAttempt[];
@@ -106,12 +104,35 @@ export async function getAttemptsForTestFromDisk(testId: string): Promise<TestAt
   }
 }
 
+export async function saveAttemptToDisk(attempt: TestAttempt): Promise<void> {
+  if (!isValidResourceId(attempt.testId) || !isValidResourceId(attempt.id)) {
+    throw new Error('Invalid attempt or test ID');
+  }
+  await ensureDirs();
+  const filePath = safeResolveInDir(ATTEMPTS_DIR, `${attempt.testId}.json`);
+  const existing = await readAllAttemptsForTestRaw(attempt.testId);
+  const deduped = [attempt, ...existing.filter((item) => item.id !== attempt.id)].slice(0, 500);
+  await fs.writeFile(filePath, JSON.stringify(deduped, null, 2), 'utf8');
+}
+
+export async function getAttemptsForTestFromDisk(
+  testId: string,
+  studentKey?: string
+): Promise<TestAttempt[]> {
+  const all = await readAllAttemptsForTestRaw(testId);
+  const normalizedTarget = (studentKey ?? '').trim();
+  if (normalizedTarget) {
+    return all.filter((item) => (item.studentKey ?? '') === normalizedTarget);
+  }
+  return all.filter((item) => !item.studentKey);
+}
+
 export async function saveBatchJobToDisk(job: BatchJobRecord): Promise<void> {
   if (!isValidResourceId(job.id)) {
     throw new Error('Invalid batch job ID');
   }
   await ensureDirs();
-  const filePath = path.join(BATCH_JOBS_DIR, `${job.id}.json`);
+  const filePath = safeResolveInDir(BATCH_JOBS_DIR, `${job.id}.json`);
   await fs.writeFile(filePath, JSON.stringify(job, null, 2), 'utf8');
 }
 
@@ -120,7 +141,7 @@ export async function getBatchJobFromDisk(id: string): Promise<BatchJobRecord | 
     return null;
   }
   await ensureDirs();
-  const filePath = path.join(BATCH_JOBS_DIR, `${id}.json`);
+  const filePath = safeResolveInDir(BATCH_JOBS_DIR, `${id}.json`);
   try {
     const raw = await fs.readFile(filePath, 'utf8');
     return JSON.parse(raw) as BatchJobRecord;
@@ -137,7 +158,7 @@ export async function listBatchJobsFromDisk(): Promise<BatchJobRecord[]> {
     for (const file of entries) {
       if (!file.endsWith('.json')) continue;
       try {
-        const raw = await fs.readFile(path.join(BATCH_JOBS_DIR, file), 'utf8');
+        const raw = await fs.readFile(safeResolveInDir(BATCH_JOBS_DIR, file), 'utf8');
         jobs.push(JSON.parse(raw) as BatchJobRecord);
       } catch {
         // Ignore malformed files

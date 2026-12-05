@@ -6,17 +6,22 @@ import {
   isValidResourceId,
   saveAttemptToDisk,
 } from '@/lib/storage';
+import { normalizeStudentKey, sanitizeStudentName } from '@/lib/student';
 import { TestAttempt } from '@/lib/types';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
   if (!isValidResourceId(id)) {
     return NextResponse.json({ error: 'Invalid test ID.' }, { status: 400 });
   }
-  const attempts = await getAttemptsForTestFromDisk(id);
+  const stParam = req.nextUrl.searchParams.get('st');
+  const studentKey = normalizeStudentKey(stParam);
+  const attempts = await getAttemptsForTestFromDisk(id, studentKey);
   return NextResponse.json({ attempts });
 }
 
@@ -42,6 +47,13 @@ export async function POST(
       return NextResponse.json({ error: 'Invalid correctCount.' }, { status: 400 });
     }
 
+    const rawStudent =
+      typeof body.studentName === 'string' && body.studentName.trim()
+        ? body.studentName
+        : req.nextUrl.searchParams.get('st');
+    const studentName = sanitizeStudentName(rawStudent);
+    const studentKey = normalizeStudentKey(studentName);
+
     const existingTest = await getTestFromDisk(id);
     const scorePercent = Math.round((correctCount / totalAnswered) * 100);
     const attemptId =
@@ -53,6 +65,8 @@ export async function POST(
       id: attemptId,
       testId: id,
       testTitle: existingTest?.title || String(body.testTitle ?? 'Grammar Test').slice(0, 140),
+      studentName: studentName || undefined,
+      studentKey: studentKey || undefined,
       completedAt: new Date().toISOString(),
       totalAnswered,
       correctCount,
@@ -62,7 +76,7 @@ export async function POST(
     };
 
     await saveAttemptToDisk(attempt);
-    const attempts = await getAttemptsForTestFromDisk(id);
+    const attempts = await getAttemptsForTestFromDisk(id, studentKey);
     return NextResponse.json({ attempt, attempts });
   } catch (err) {
     console.error('Failed to save test attempt:', err);

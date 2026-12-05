@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   generateGrammarTestInstant,
+  generateGrammarTestOpenRouter,
+  isBatchUnavailableError,
   resolveGeminiModel,
+  resolveOpenRouterModel,
   submitGrammarTestBatch,
 } from '@/lib/ai-generator';
 import { saveTestToDisk } from '@/lib/storage';
-import { CEFRLevel, GenerateTestRequest, GenerationMode } from '@/lib/types';
+import { AiProvider, CEFRLevel, GenerateTestRequest, GenerationMode } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
@@ -31,9 +34,11 @@ export async function POST(req: NextRequest) {
           .filter(Boolean)
           .slice(0, 60)
       : [];
+    const aiProvider: AiProvider = body.aiProvider === 'openrouter' ? 'openrouter' : 'gemini';
     const geminiModel = resolveGeminiModel(body.geminiModel);
+    const openrouterModel = resolveOpenRouterModel(body.openrouterModel);
     const generationMode: GenerationMode =
-      body.generationMode === 'instant' ? 'instant' : 'batch';
+      body.generationMode === 'batch' ? 'batch' : 'instant';
 
     if (!subject && !prompt && selectedGrammarRules.length === 0) {
       return NextResponse.json(
@@ -96,16 +101,51 @@ export async function POST(req: NextRequest) {
       vocabularyText,
       includeExceptions,
       selectedGrammarRules: selectedGrammarRules.length > 0 ? selectedGrammarRules : undefined,
+      aiProvider,
       geminiModel,
+      openrouterModel,
       generationMode,
     };
 
-    if (generationMode === 'batch') {
-      const batchJob = await submitGrammarTestBatch(requestPayload);
+    if (aiProvider === 'openrouter') {
+      const test = await generateGrammarTestOpenRouter(requestPayload);
+      await saveTestToDisk(test);
+
       return NextResponse.json({
-        mode: 'batch',
-        batchJob,
+        mode: 'instant',
+        test,
+        sharePath: `/test/${test.id}`,
       });
+    }
+
+    if (generationMode === 'batch') {
+      try {
+        const batchJob = await submitGrammarTestBatch(requestPayload);
+        return NextResponse.json({
+          mode: 'batch',
+          batchJob,
+        });
+      } catch (batchErr) {
+        if (isBatchUnavailableError(batchErr)) {
+          console.warn(
+            'Gemini Batch API unavailable for this key; falling back to Instant mode:',
+            batchErr instanceof Error ? batchErr.message : batchErr
+          );
+          const fallbackTest = await generateGrammarTestInstant({
+            ...requestPayload,
+            generationMode: 'instant',
+          });
+          await saveTestToDisk(fallbackTest);
+          return NextResponse.json({
+            mode: 'instant',
+            test: fallbackTest,
+            sharePath: `/test/${fallbackTest.id}`,
+            fallbackNotice:
+              'Gemini Batch API requires a billed Google Cloud project for this API key, so this test was generated using Instant mode instead.',
+          });
+        }
+        throw batchErr;
+      }
     }
 
     const test = await generateGrammarTestInstant(requestPayload);

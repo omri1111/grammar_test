@@ -144,12 +144,45 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+export const DEFAULT_OPENROUTER_MODEL = 'google/gemini-2.5-flash-lite';
+const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const OPENROUTER_MODEL_REGEX = /^[a-zA-Z0-9._:/-]{2,120}$/;
+
 export function resolveGeminiModel(requested?: string): GeminiModelId {
   const allowed = new Set<string>(GEMINI_MODELS.map((m) => m.id));
   if (requested && allowed.has(requested)) {
     return requested as GeminiModelId;
   }
   return 'gemini-4-hydrogen';
+}
+
+export function resolveOpenRouterModel(requested?: string): string {
+  const trimmed = String(requested ?? '').trim();
+  if (trimmed && OPENROUTER_MODEL_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+  return DEFAULT_OPENROUTER_MODEL;
+}
+
+export function isBatchUnavailableError(err: unknown): boolean {
+  const raw =
+    err instanceof Error
+      ? `${err.message} ${JSON.stringify(err)}`
+      : typeof err === 'string'
+        ? err
+        : JSON.stringify(err ?? '');
+  const lower = raw.toLowerCase();
+  return (
+    lower.includes('failed_precondition') ||
+    lower.includes('precondition') ||
+    lower.includes('billing') ||
+    lower.includes('batch api') ||
+    lower.includes('batches') ||
+    lower.includes('permission_denied') ||
+    lower.includes('not enabled') ||
+    lower.includes('not supported') ||
+    lower.includes('unavailable')
+  );
 }
 
 function parseVocabularyList(vocabularyText: string): string[] {
@@ -410,8 +443,8 @@ function sanitizeQuestions(rawQuestions: RawGeneratedBatch['questions']): Gramma
 function assembleGrammarTest(
   req: GenerateTestRequest,
   batchResults: RawGeneratedBatch[],
-  modelUsed: GeminiModelId,
-  providerUsed: 'gemini-batch' | 'gemini-instant'
+  modelUsed: string,
+  providerUsed: 'gemini-batch' | 'gemini-instant' | 'openrouter'
 ): GrammarTest {
   const totalRequested = Math.max(3, Math.min(40, Math.round(req.totalQuestions)));
   const defaultView = Math.max(1, Math.min(totalRequested, Math.round(req.defaultViewCount)));
@@ -528,6 +561,134 @@ export async function generateGrammarTestInstant(req: GenerateTestRequest): Prom
 
   const batchResults = await Promise.all(batchPromises);
   return assembleGrammarTest(req, batchResults, model, 'gemini-instant');
+}
+
+/**
+ * Server-side Generation via OpenRouter API using process.env.OPENROUTER_API_KEY
+ */
+export async function generateGrammarTestOpenRouter(
+  req: GenerateTestRequest
+): Promise<GrammarTest> {
+  const apiKey = process.env.OPENROUTER_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_OPENROUTER_API_KEY') {
+    throw new Error(
+      'OPENROUTER_API_KEY is not configured on the server. Add OPENROUTER_API_KEY to your server environment or Secrets panel, or switch to Google Gemini Direct.'
+    );
+  }
+
+  const model = resolveOpenRouterModel(req.openrouterModel);
+  const totalRequested = Math.max(3, Math.min(40, Math.round(req.totalQuestions)));
+  const vocabList = parseVocabularyList(req.vocabularyText);
+  const batchSizes = computeBatchSizes(totalRequested, 10);
+  const needsCustomUiStrings = !hasBuiltinUiTranslation(req.speakingLanguage);
+  const referer = process.env.APP_URL?.trim() || 'http://localhost:3000';
+
+  const jsonSchemaInstructions = `
+
+OUTPUT FORMAT (STRICT JSON ONLY — NO MARKDOWN, NO EXTRA TEXT):
+Return a single valid JSON object with this exact shape:
+{
+  "title": "Short test title",
+  "questions": [
+    {
+      "tokens": [
+        { "word": "string", "transcription": "string", "translation": "string", "isBlank": false },
+        { "word": "____", "transcription": "", "translation": "missing word gloss", "isBlank": true }
+      ],
+      "fullTranslation": "string",
+      "options": [
+        { "id": "a", "text": "string", "transcription": "string" },
+        { "id": "b", "text": "string", "transcription": "string" },
+        { "id": "c", "text": "string", "transcription": "string" },
+        { "id": "d", "text": "string", "transcription": "string" }
+      ],
+      "correctOptionId": "a",
+      "explanation": "string",
+      "grammarNote": "string",
+      "isException": false
+    }
+  ]
+}`;
+
+  const batchPromises = batchSizes.map(async (size, index) => {
+    const scenario = BATCH_SCENARIOS[index % BATCH_SCENARIOS.length];
+    const includeUiStrings = needsCustomUiStrings && index === 0;
+    const systemInstruction =
+      buildSystemInstruction(req, vocabList, size, scenario, includeUiStrings) +
+      jsonSchemaInstructions;
+    const rulesHint =
+      req.selectedGrammarRules && req.selectedGrammarRules.length > 0
+        ? ` Strictly target ONLY these selected grammar rules: ${req.selectedGrammarRules.join('; ')}.`
+        : '';
+    const userPrompt = `Generate exactly ${size} unique fill-in-the-blank grammar questions for "${req.subject}" (${req.learningLanguage} for ${req.speakingLanguage} speakers, CEFR ${req.level}).${rulesHint} Batch ${index + 1} of ${batchSizes.length}. Focus on ${scenario}. Return ONLY valid JSON.`;
+
+    const callOpenRouter = async (useResponseFormat: boolean) => {
+      const payload: Record<string, unknown> = {
+        model,
+        messages: [
+          { role: 'system', content: systemInstruction },
+          { role: 'user', content: userPrompt },
+        ],
+      };
+      if (useResponseFormat) {
+        payload.response_format = { type: 'json_object' };
+      }
+
+      const res = await fetch(OPENROUTER_API_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': referer,
+          'X-Title': 'GrammaLab',
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const rawText = await res.text();
+      if (!res.ok) {
+        let detail = rawText.slice(0, 260);
+        try {
+          const parsedErr = JSON.parse(rawText) as { error?: { message?: string } };
+          if (parsedErr.error?.message) {
+            detail = parsedErr.error.message;
+          }
+        } catch {
+          // Keep raw snippet
+        }
+        throw new Error(`OpenRouter API error (${res.status}): ${detail}`);
+      }
+
+      const parsed = JSON.parse(rawText) as {
+        choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
+      };
+      const rawContent = parsed.choices?.[0]?.message?.content;
+      const text =
+        typeof rawContent === 'string'
+          ? rawContent
+          : Array.isArray(rawContent)
+            ? rawContent.map((part) => part.text ?? '').join('')
+            : '';
+
+      if (!text.trim()) {
+        throw new Error('OpenRouter returned an empty response.');
+      }
+      return extractJsonObject(text);
+    };
+
+    try {
+      return await callOpenRouter(true);
+    } catch (firstErr) {
+      try {
+        return await callOpenRouter(false);
+      } catch {
+        throw firstErr;
+      }
+    }
+  });
+
+  const batchResults = await Promise.all(batchPromises);
+  return assembleGrammarTest(req, batchResults, model, 'openrouter');
 }
 
 /**

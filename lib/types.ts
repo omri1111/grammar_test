@@ -2,6 +2,8 @@ export type CEFRLevel = 'A1' | 'A2' | 'B1' | 'B2' | 'C1' | 'C2';
 
 export type GeminiModelId = 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
 
+export type AiProvider = 'gemini' | 'openrouter';
+
 export type GenerationMode = 'batch' | 'instant';
 
 export interface GlossToken {
@@ -98,7 +100,7 @@ export interface GrammarTest {
   totalQuestions: number;
   defaultViewCount: number;
   modelUsed: string;
-  providerUsed: 'gemini-batch' | 'gemini-instant';
+  providerUsed: 'gemini-batch' | 'gemini-instant' | 'openrouter';
   createdAt: string;
   questions: GrammarQuestion[];
   selectedGrammarRules?: string[];
@@ -116,6 +118,8 @@ export interface TestAttempt {
   id: string;
   testId: string;
   testTitle: string;
+  studentName?: string;
+  studentKey?: string;
   completedAt: string;
   totalAnswered: number;
   correctCount: number;
@@ -135,7 +139,9 @@ export interface GenerateTestRequest {
   vocabularyText: string;
   includeExceptions: boolean;
   selectedGrammarRules?: string[];
+  aiProvider?: AiProvider;
   geminiModel?: GeminiModelId;
+  openrouterModel?: string;
   generationMode?: GenerationMode;
 }
 

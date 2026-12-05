@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Link from 'next/link';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   ArrowRight,
@@ -13,8 +12,8 @@ import {
   History,
   RotateCcw,
   SlidersHorizontal,
+  User,
   XCircle,
-  ArrowLeft,
 } from 'lucide-react';
 import {
   GrammarQuestion,
@@ -30,6 +29,7 @@ import {
   saveLocalTest,
 } from '@/lib/client-storage';
 import { isHebrewLanguage, isRtlLanguage, stripHebrewNikud } from '@/lib/languages';
+import { normalizeStudentKey, sanitizeStudentName } from '@/lib/student';
 import { formatUi, getTestUiStrings } from '@/lib/test-i18n';
 import { CelebrationBurst } from './celebration-burst';
 import { TestResults } from './test-results';
@@ -38,6 +38,7 @@ interface TestRunnerProps {
   testId: string;
   initialTest: GrammarTest | null;
   initialAttempts: TestAttempt[];
+  initialStudentName?: string;
 }
 
 function sampleRandomQuestions(pool: GrammarQuestion[], count: number): GrammarQuestion[] {
@@ -49,10 +50,24 @@ function sampleRandomQuestions(pool: GrammarQuestion[], count: number): GrammarQ
   return copy.slice(0, Math.max(1, Math.min(count, copy.length)));
 }
 
-export function TestRunner({ testId, initialTest, initialAttempts }: TestRunnerProps) {
+export function TestRunner({
+  testId,
+  initialTest,
+  initialAttempts,
+  initialStudentName = '',
+}: TestRunnerProps) {
   const [test, setTest] = useState<GrammarTest | null>(initialTest);
   const [loadingLocal, setLoadingLocal] = useState(!initialTest);
   const [pastAttempts, setPastAttempts] = useState<TestAttempt[]>(initialAttempts);
+  const [studentName, setStudentName] = useState<string>(() =>
+    sanitizeStudentName(initialStudentName)
+  );
+  const [studentDraft, setStudentDraft] = useState<string>(() =>
+    sanitizeStudentName(initialStudentName)
+  );
+  const [editingStudent, setEditingStudent] = useState(false);
+
+  const studentKey = useMemo(() => normalizeStudentKey(studentName), [studentName]);
 
   // Interlinear display toggles — defaults ON above each word, transcription toggleable on answers
   const [showWordTranscriptions, setShowWordTranscriptions] = useState(true);
@@ -140,7 +155,7 @@ export function TestRunner({ testId, initialTest, initialAttempts }: TestRunnerP
       }
       setLoadingLocal(false);
 
-      const localAttempts = getLocalAttemptsForTest(testId);
+      const localAttempts = getLocalAttemptsForTest(testId, studentKey);
       setPastAttempts(mergeAttempts(initialAttempts, localAttempts));
 
       if (resolvedTest) {
@@ -154,6 +169,43 @@ export function TestRunner({ testId, initialTest, initialAttempts }: TestRunnerP
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [testId]);
+
+  const applyStudentChange = useCallback(
+    async (rawNextName: string) => {
+      const cleanName = sanitizeStudentName(rawNextName);
+      const nextKey = normalizeStudentKey(cleanName);
+      setStudentName(cleanName);
+      setStudentDraft(cleanName);
+      setEditingStudent(false);
+
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        if (cleanName) {
+          url.searchParams.set('st', cleanName);
+        } else {
+          url.searchParams.delete('st');
+        }
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+
+      const localForStudent = getLocalAttemptsForTest(testId, nextKey);
+      setPastAttempts(localForStudent);
+
+      try {
+        const query = cleanName ? `?st=${encodeURIComponent(cleanName)}` : '';
+        const res = await fetch(`/api/tests/${testId}/attempts${query}`);
+        if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+          const data = (await res.json()) as { attempts?: TestAttempt[] };
+          if (Array.isArray(data.attempts)) {
+            setPastAttempts(mergeAttempts(data.attempts, localForStudent));
+          }
+        }
+      } catch {
+        // Keep local attempts for student
+      }
+    },
+    [testId]
+  );
 
   const finishSession = useCallback(
     async (allDetails: QuestionResultDetail[], activeTest: GrammarTest) => {
@@ -171,6 +223,8 @@ export function TestRunner({ testId, initialTest, initialAttempts }: TestRunnerP
         id: attemptId,
         testId: activeTest.id,
         testTitle: activeTest.title,
+        studentName: studentName || undefined,
+        studentKey: studentKey || undefined,
         completedAt: new Date().toISOString(),
         totalAnswered,
         correctCount,
@@ -185,7 +239,8 @@ export function TestRunner({ testId, initialTest, initialAttempts }: TestRunnerP
       setPhase('results');
 
       try {
-        const res = await fetch(`/api/tests/${activeTest.id}/attempts`, {
+        const query = studentName ? `?st=${encodeURIComponent(studentName)}` : '';
+        const res = await fetch(`/api/tests/${activeTest.id}/attempts${query}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(attempt),
@@ -200,7 +255,7 @@ export function TestRunner({ testId, initialTest, initialAttempts }: TestRunnerP
         // Local attempt already saved
       }
     },
-    []
+    [studentName, studentKey]
   );
 
   const currentQuestion = sessionQuestions[currentIndex] ?? null;
@@ -299,13 +354,6 @@ export function TestRunner({ testId, initialTest, initialAttempts }: TestRunnerP
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
             {ui.notFoundDescription}
           </p>
-          <Link
-            href="/"
-            className="mt-6 inline-flex h-11 items-center gap-2 rounded-xl bg-sky-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
-          >
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            <span>{ui.goToGenerator}</span>
-          </Link>
         </div>
       </div>
     );
@@ -352,6 +400,45 @@ export function TestRunner({ testId, initialTest, initialAttempts }: TestRunnerP
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {editingStudent ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void applyStudentChange(studentDraft);
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <input
+                type="text"
+                value={studentDraft}
+                onChange={(e) => setStudentDraft(e.target.value)}
+                placeholder="Student name"
+                aria-label="Student name"
+                maxLength={40}
+                autoFocus
+                className="h-9 w-36 rounded-lg border border-sky-400 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none dark:border-sky-500 dark:bg-slate-950 dark:text-slate-100"
+              />
+              <button
+                type="submit"
+                className="inline-flex h-9 items-center rounded-lg bg-sky-600 px-2.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700 whitespace-nowrap dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
+              >
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setStudentDraft(studentName);
+                setEditingStudent(true);
+              }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:border-sky-300 hover:bg-slate-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-sky-600 dark:hover:bg-slate-800"
+            >
+              <User className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+              <span>{studentName || 'Set Name'}</span>
+            </button>
+          )}
+
           {phase === 'active' && (
             <button
               type="button"
@@ -456,6 +543,7 @@ export function TestRunner({ testId, initialTest, initialAttempts }: TestRunnerP
         {phase === 'results' && latestAttempt ? (
           <TestResults
             test={test}
+            studentName={studentName}
             ui={ui}
             isUiRtl={isUiRtl}
             showNikud={showNikud}
