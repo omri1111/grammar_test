@@ -17,14 +17,33 @@ import {
   GenerateTestRequest,
   GlossToken,
   GrammarQuestion,
+  GrammarRuleSummary,
+  GrammarRuleTableRow,
   GrammarTest,
   TestUiStrings,
 } from './types';
+import { deriveCanonicalRuleGroups } from './rule-summary';
 import { saveBatchJobToDisk, saveTestToDisk } from './storage';
+
+interface RawGeneratedRuleSummary {
+  id?: string;
+  title?: string;
+  overview?: string;
+  questionsAnswered?: string[];
+  whenToUse?: string[];
+  tableTitle?: string;
+  tableColumns?: string[];
+  tableRows?: Array<{
+    category?: string;
+    pattern?: string;
+    example?: string;
+  }>;
+}
 
 interface RawGeneratedBatch {
   title?: string;
   uiStrings?: Partial<TestUiStrings>;
+  ruleSummaries?: RawGeneratedRuleSummary[];
   questions?: Array<{
     tokens?: Array<{
       word?: string;
@@ -41,15 +60,50 @@ interface RawGeneratedBatch {
     correctOptionId?: string;
     explanation?: string;
     grammarNote?: string;
+    ruleId?: string;
     isException?: boolean;
   }>;
 }
+
+export const MAX_TEST_QUESTIONS = 200;
 
 const BATCH_SCENARIOS = [
   'everyday daily routines, home, family, food, and morning habits',
   'work, school, studying, reading, writing, and conversations with friends',
   'shopping, city life, travel, hobbies, weekend plans, and weather',
+  'cooking, restaurants, cafés, groceries, recipes, and dining out',
+  'health, fitness, sports, doctor visits, rest, and wellbeing',
+  'nature, seasons, animals, parks, mountains, and outdoor walks',
+  'arts, music, cinema, books, theater, and cultural events',
+  'technology, phones, computers, messaging, internet, and media',
+  'holidays, birthdays, celebrations, gifts, and family gatherings',
+  'public transport, driving, airports, hotels, and directions',
+  'housing, apartments, furniture, chores, and neighborhood life',
+  'career goals, meetings, projects, deadlines, and teamwork',
+  'childhood memories, past stories, future ambitions, and decisions',
+  'finances, banking, budgets, markets, and everyday errands',
+  'science, history, news, museums, and curious everyday facts',
 ];
+
+async function runWithConcurrency<T>(
+  tasks: Array<() => Promise<T>>,
+  concurrency: number
+): Promise<T[]> {
+  const results = new Array<T>(tasks.length);
+  let nextIndex = 0;
+
+  const worker = async () => {
+    while (nextIndex < tasks.length) {
+      const current = nextIndex;
+      nextIndex += 1;
+      results[current] = await tasks[current]();
+    }
+  };
+
+  const workerCount = Math.max(1, Math.min(concurrency, tasks.length));
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}
 
 const GRAMMAR_BATCH_RESPONSE_SCHEMA: Schema = {
   type: Type.OBJECT,
@@ -89,6 +143,7 @@ const GRAMMAR_BATCH_RESPONSE_SCHEMA: Schema = {
           correctOptionId: { type: Type.STRING },
           explanation: { type: Type.STRING },
           grammarNote: { type: Type.STRING },
+          ruleId: { type: Type.STRING },
           isException: { type: Type.BOOLEAN },
         },
         required: [
@@ -97,11 +152,59 @@ const GRAMMAR_BATCH_RESPONSE_SCHEMA: Schema = {
           'options',
           'correctOptionId',
           'explanation',
+          'ruleId',
         ],
       },
     },
   },
   required: ['title', 'questions'],
+};
+
+const RULE_SUMMARIES_SCHEMA: Schema = {
+  type: Type.ARRAY,
+  items: {
+    type: Type.OBJECT,
+    properties: {
+      id: { type: Type.STRING },
+      title: { type: Type.STRING },
+      overview: { type: Type.STRING },
+      questionsAnswered: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING },
+      },
+      whenToUse: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING },
+      },
+      tableTitle: { type: Type.STRING },
+      tableColumns: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING },
+      },
+      tableRows: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            category: { type: Type.STRING },
+            pattern: { type: Type.STRING },
+            example: { type: Type.STRING },
+          },
+          required: ['category', 'pattern', 'example'],
+        },
+      },
+    },
+    required: [
+      'id',
+      'title',
+      'overview',
+      'questionsAnswered',
+      'whenToUse',
+      'tableTitle',
+      'tableColumns',
+      'tableRows',
+    ],
+  },
 };
 
 function buildUiStringsSchema(): Schema {
@@ -115,15 +218,29 @@ function buildUiStringsSchema(): Schema {
   };
 }
 
-function buildResponseSchema(includeUiStrings: boolean): Schema {
-  if (!includeUiStrings) return GRAMMAR_BATCH_RESPONSE_SCHEMA;
+function buildResponseSchema(
+  includeUiStrings: boolean,
+  includeRuleSummaries: boolean
+): Schema {
+  if (!includeUiStrings && !includeRuleSummaries) {
+    return GRAMMAR_BATCH_RESPONSE_SCHEMA;
+  }
+  const properties: Record<string, Schema> = {
+    ...(GRAMMAR_BATCH_RESPONSE_SCHEMA.properties ?? {}),
+  };
+  const required = ['title', 'questions'];
+  if (includeRuleSummaries) {
+    properties.ruleSummaries = RULE_SUMMARIES_SCHEMA;
+    required.push('ruleSummaries');
+  }
+  if (includeUiStrings) {
+    properties.uiStrings = buildUiStringsSchema();
+    required.push('uiStrings');
+  }
   return {
     type: Type.OBJECT,
-    properties: {
-      ...(GRAMMAR_BATCH_RESPONSE_SCHEMA.properties ?? {}),
-      uiStrings: buildUiStringsSchema(),
-    },
-    required: ['title', 'questions', 'uiStrings'],
+    properties,
+    required,
   };
 }
 
@@ -209,7 +326,8 @@ function buildSystemInstruction(
   vocabList: string[],
   batchSize: number,
   scenarioFocus: string,
-  includeUiStrings: boolean
+  includeUiStrings: boolean,
+  includeRuleSummaries: boolean
 ): string {
   const vocabSection =
     vocabList.length > 0
@@ -234,10 +352,12 @@ ${JSON.stringify(DEFAULT_EN_UI)}`
   const hebrewNikudSection = isHebrewLanguage(req.learningLanguage)
     ? `
 HEBREW NIKUD REQUIREMENT:
-Because the learning language is Hebrew, you MUST write EVERY Hebrew word in "tokens" (every non-blank "word") AND EVERY answer option ("text" in "options") with full, accurate modern Israeli Hebrew nikud (vowel points and dagesh/shin-sin dots, e.g. הוּא, קוֹרֵא, סֵפֶר, בַּבֹּקֶר). Never omit nikud on Hebrew words or answer choices.`
+Because the learning language is Hebrew, you MUST write EVERY Hebrew word in "tokens" (every non-blank "word"), EVERY answer option ("text" in "options"), AND every Hebrew form/example inside "ruleSummaries" with full, accurate modern Israeli Hebrew nikud (vowel points and dagesh/shin-sin dots, e.g. הוּא, קוֹרֵא, סֵפֶר, בַּבֹּקֶר). Never omit nikud on Hebrew words or answer choices.`
     : '';
 
   const selectedRules = (req.selectedGrammarRules ?? []).map((r) => r.trim()).filter(Boolean);
+  const canonicalGroups = deriveCanonicalRuleGroups(selectedRules);
+
   const selectedRulesSection =
     selectedRules.length > 0
       ? `
@@ -251,6 +371,40 @@ STRICT CURRICULUM COMPLIANCE:
 - Distribute questions as evenly as possible across all ${selectedRules.length} selected sub-rules so every chosen branch is practiced.
 - In each question's "grammarNote", name the specific selected sub-rule being tested (written naturally in ${req.speakingLanguage}).`
       : '';
+
+  const ruleIdMappingSection =
+    canonicalGroups.length > 0
+      ? `
+RULE ID TAGGING (FOR REUSABLE RULE SUMMARIES):
+Assign every question a "ruleId" matching the exact parent rule ID below:
+${canonicalGroups.map((g) => `- "${g.id}": ${g.label}`).join('\n')}`
+      : `
+RULE ID TAGGING (FOR REUSABLE RULE SUMMARIES):
+Assign every question a concise lowercase slug "ruleId" identifying the main grammar rule tested by that question (e.g. "genitive_case", "paal_present", "ser_vs_estar"). If all questions test one rule, use the exact same "ruleId" on every question.`;
+
+  const ruleSummariesSection = includeRuleSummaries
+    ? `
+REUSABLE GRAMMAR RULE SUMMARY REQUIREMENT (WRITTEN ONCE FOR THE ENTIRE TEST):
+Include a "ruleSummaries" array written in ${req.speakingLanguage} (with target forms, endings, and examples in ${req.learningLanguage}) so when a student answers a question incorrectly, the app can immediately show this study guide alongside the question explanation.
+${
+  canonicalGroups.length > 0
+    ? `Generate ONE comprehensive entry in "ruleSummaries" for EACH of these exact rule IDs:
+${canonicalGroups.map((g) => `- id: "${g.id}" -> ${g.label}`).join('\n')}`
+    : `Generate 1 to 4 comprehensive entries in "ruleSummaries" covering each distinct grammar rule tested in this quiz, using the exact same "id" values as each question's "ruleId".`
+}
+Every entry in "ruleSummaries" MUST contain:
+- "id": exact matching ruleId string.
+- "title": clear rule title in ${req.speakingLanguage} (include native name in parentheses when helpful, e.g. "Russian Genitive Case (Родительный падеж)").
+- "overview": clear 2–3 sentence explanation in ${req.speakingLanguage} explaining what this rule is and when it is valid.
+- "questionsAnswered": array of 1–4 grammatical questions this rule answers (e.g. ["Кого? (Of whom?)", "Чего? (Of what?)"] for cases, or the core functional questions for tenses/particles/structures).
+- "whenToUse": array of 4–7 concrete conditions, prepositions, triggers, or contexts where this rule is used (written clearly in ${req.speakingLanguage}).
+- "tableTitle": descriptive heading for the endings/conjugation/pattern reference table (e.g. "Genitive Case Endings" or "Binyan Pa'al Present Tense Patterns").
+- "tableColumns": array of EXACTLY 3 short column headers in ${req.speakingLanguage} (e.g. ["Gender / Stem", "Ending", "Example"]).
+- "tableRows": array of 4–10 clear reference rows, each with:
+  * "category": gender/number/person/stem/condition label (e.g. "Masculine (hard consonant)")
+  * "pattern": the exact ending, prefix/suffix, vowel pattern, or particle (e.g. "-а")
+  * "example": a concrete base -> inflected example with brief gloss (e.g. "стол → стола (of the table)").`
+    : '';
 
   return `You are an expert applied linguist and language teacher creating a multiple-choice fill-in-the-blank grammar test.
 
@@ -267,6 +421,7 @@ ${vocabSection}
 
 ${exceptionsSection}
 ${selectedRulesSection}
+${ruleIdMappingSection}
 ${hebrewNikudSection}
 
 STRICT PEDAGOGICAL & STRUCTURAL RULES:
@@ -287,20 +442,22 @@ STRICT PEDAGOGICAL & STRUCTURAL RULES:
    - Make all 3 distractors genuinely confusing and plausible (wrong gender, wrong number, wrong tense/pattern, near-homophone, or classic learner trap), BUT guarantee that STRICTLY ONE option is grammatically and contextually correct.
    - Double-check gender, number, person, and syntactic agreement so there is ZERO ambiguity about which single option is right.
 5. "correctOptionId": Must match the exact "id" ("a", "b", "c", or "d") of the single correct option.
-6. "explanation": A concise, encouraging 1–2 sentence teaching explanation written in ${req.speakingLanguage} explaining WHY the correct answer is right and briefly noting why tempting distractors do not fit.
+6. "explanation": A concise, encouraging 1–2 sentence teaching explanation written in ${req.speakingLanguage} explaining WHY the correct answer is right in this specific sentence and briefly noting why tempting distractors do not fit.
 7. "grammarNote": A short 2–4 word grammar label in ${req.speakingLanguage}.
-8. Every question in the batch must be distinct—never repeat the same sentence.${uiStringsSection}`;
+8. "ruleId": Short identifier matching the question's grammar rule summary.
+9. Every question in the batch must be distinct—never repeat the same sentence.${ruleSummariesSection}${uiStringsSection}`;
 }
 
 function buildRequestConfig(
   model: GeminiModelId,
   systemInstruction: string,
-  includeUiStrings: boolean
+  includeUiStrings: boolean,
+  includeRuleSummaries: boolean
 ) {
   return {
     systemInstruction,
     responseMimeType: 'application/json',
-    responseSchema: buildResponseSchema(includeUiStrings),
+    responseSchema: buildResponseSchema(includeUiStrings, includeRuleSummaries),
     ...(model === 'gemini-4-hydrogen'
       ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
       : {}),
@@ -433,11 +590,81 @@ function sanitizeQuestions(rawQuestions: RawGeneratedBatch['questions']): Gramma
         String(q.explanation ?? '').trim() ||
         'Review the grammatical agreement between the subject and the missing form.',
       grammarNote: q.grammarNote ? String(q.grammarNote).trim() : undefined,
+      ruleId: q.ruleId ? String(q.ruleId).trim() : undefined,
       isException: Boolean(q.isException),
     });
   }
 
   return sanitized;
+}
+
+function sanitizeRuleSummaries(
+  rawSummaries: RawGeneratedBatch['ruleSummaries']
+): GrammarRuleSummary[] {
+  if (!Array.isArray(rawSummaries)) return [];
+  const results: GrammarRuleSummary[] = [];
+  const seenIds = new Set<string>();
+
+  for (let idx = 0; idx < rawSummaries.length; idx++) {
+    const item = rawSummaries[idx];
+    if (!item || typeof item !== 'object') continue;
+
+    const title = String(item.title ?? '').trim();
+    const overview = String(item.overview ?? '').trim();
+    if (!title || !overview) continue;
+
+    const rawId = String(item.id ?? '').trim() || `rule_${idx + 1}`;
+    const dedupKey = rawId.toLowerCase();
+    if (seenIds.has(dedupKey)) continue;
+    seenIds.add(dedupKey);
+
+    const questionsAnswered = Array.isArray(item.questionsAnswered)
+      ? item.questionsAnswered
+          .map((q) => String(q ?? '').trim())
+          .filter(Boolean)
+          .slice(0, 6)
+      : [];
+
+    const whenToUse = Array.isArray(item.whenToUse)
+      ? item.whenToUse
+          .map((c) => String(c ?? '').trim())
+          .filter(Boolean)
+          .slice(0, 10)
+      : [];
+
+    const rawCols = Array.isArray(item.tableColumns)
+      ? item.tableColumns.map((c) => String(c ?? '').trim()).filter(Boolean)
+      : [];
+    const tableColumns: [string, string, string] = [
+      rawCols[0] || 'Category',
+      rawCols[1] || 'Ending / Pattern',
+      rawCols[2] || 'Example',
+    ];
+
+    const tableRows: GrammarRuleTableRow[] = Array.isArray(item.tableRows)
+      ? item.tableRows
+          .map((row) => ({
+            category: String(row?.category ?? '').trim(),
+            pattern: String(row?.pattern ?? '').trim(),
+            example: String(row?.example ?? '').trim(),
+          }))
+          .filter((row) => row.category || row.pattern || row.example)
+          .slice(0, 16)
+      : [];
+
+    results.push({
+      id: rawId,
+      title,
+      overview,
+      questionsAnswered,
+      whenToUse,
+      tableTitle: String(item.tableTitle ?? '').trim() || title,
+      tableColumns,
+      tableRows,
+    });
+  }
+
+  return results.slice(0, 8);
 }
 
 function assembleGrammarTest(
@@ -446,19 +673,24 @@ function assembleGrammarTest(
   modelUsed: string,
   providerUsed: 'gemini-batch' | 'gemini-instant' | 'openrouter'
 ): GrammarTest {
-  const totalRequested = Math.max(3, Math.min(40, Math.round(req.totalQuestions)));
+  const totalRequested = Math.max(3, Math.min(MAX_TEST_QUESTIONS, Math.round(req.totalQuestions)));
   const defaultView = Math.max(1, Math.min(totalRequested, Math.round(req.defaultViewCount)));
   const vocabularyList = parseVocabularyList(req.vocabularyText);
 
   let mergedQuestions: GrammarQuestion[] = [];
   let generatedTitle = '';
   let generatedUiStrings: Partial<TestUiStrings> | undefined;
+  let generatedRuleSummaries: GrammarRuleSummary[] = [];
+
   for (const batch of batchResults) {
     if (!generatedTitle && batch.title?.trim()) {
       generatedTitle = batch.title.trim();
     }
     if (!generatedUiStrings && batch.uiStrings && typeof batch.uiStrings === 'object') {
       generatedUiStrings = batch.uiStrings;
+    }
+    if (generatedRuleSummaries.length === 0 && Array.isArray(batch.ruleSummaries)) {
+      generatedRuleSummaries = sanitizeRuleSummaries(batch.ruleSummaries);
     }
     mergedQuestions = mergedQuestions.concat(sanitizeQuestions(batch.questions));
   }
@@ -504,6 +736,7 @@ function assembleGrammarTest(
     providerUsed,
     createdAt: new Date().toISOString(),
     questions: finalQuestions,
+    ruleSummaries: generatedRuleSummaries.length > 0 ? generatedRuleSummaries : undefined,
     uiStrings: generatedUiStrings,
   };
 }
@@ -514,20 +747,23 @@ function assembleGrammarTest(
 export async function generateGrammarTestInstant(req: GenerateTestRequest): Promise<GrammarTest> {
   const ai = getGeminiClient();
   const model = resolveGeminiModel(req.geminiModel);
-  const totalRequested = Math.max(3, Math.min(40, Math.round(req.totalQuestions)));
+  const totalRequested = Math.max(3, Math.min(MAX_TEST_QUESTIONS, Math.round(req.totalQuestions)));
   const vocabList = parseVocabularyList(req.vocabularyText);
-  const batchSizes = computeBatchSizes(totalRequested, 10);
+  const chunkSize = totalRequested > 40 ? 15 : 10;
+  const batchSizes = computeBatchSizes(totalRequested, chunkSize);
   const needsCustomUiStrings = !hasBuiltinUiTranslation(req.speakingLanguage);
 
-  const batchPromises = batchSizes.map(async (size, index) => {
+  const batchTasks = batchSizes.map((size, index) => async () => {
     const scenario = BATCH_SCENARIOS[index % BATCH_SCENARIOS.length];
     const includeUiStrings = needsCustomUiStrings && index === 0;
+    const includeRuleSummaries = index === 0;
     const systemInstruction = buildSystemInstruction(
       req,
       vocabList,
       size,
       scenario,
-      includeUiStrings
+      includeUiStrings,
+      includeRuleSummaries
     );
     const rulesHint =
       req.selectedGrammarRules && req.selectedGrammarRules.length > 0
@@ -539,7 +775,7 @@ export async function generateGrammarTestInstant(req: GenerateTestRequest): Prom
       const response = await ai.models.generateContent({
         model,
         contents: userPrompt,
-        config: buildRequestConfig(model, systemInstruction, includeUiStrings),
+        config: buildRequestConfig(model, systemInstruction, includeUiStrings, includeRuleSummaries),
       });
       const text = response.text;
       if (!text) {
@@ -552,6 +788,7 @@ export async function generateGrammarTestInstant(req: GenerateTestRequest): Prom
       return await runOnce();
     } catch (firstErr) {
       try {
+        await new Promise((resolve) => setTimeout(resolve, 600));
         return await runOnce();
       } catch {
         throw firstErr;
@@ -559,7 +796,7 @@ export async function generateGrammarTestInstant(req: GenerateTestRequest): Prom
     }
   });
 
-  const batchResults = await Promise.all(batchPromises);
+  const batchResults = await runWithConcurrency(batchTasks, 5);
   return assembleGrammarTest(req, batchResults, model, 'gemini-instant');
 }
 
@@ -577,18 +814,37 @@ export async function generateGrammarTestOpenRouter(
   }
 
   const model = resolveOpenRouterModel(req.openrouterModel);
-  const totalRequested = Math.max(3, Math.min(40, Math.round(req.totalQuestions)));
+  const totalRequested = Math.max(3, Math.min(MAX_TEST_QUESTIONS, Math.round(req.totalQuestions)));
   const vocabList = parseVocabularyList(req.vocabularyText);
-  const batchSizes = computeBatchSizes(totalRequested, 10);
+  const chunkSize = totalRequested > 40 ? 15 : 10;
+  const batchSizes = computeBatchSizes(totalRequested, chunkSize);
   const needsCustomUiStrings = !hasBuiltinUiTranslation(req.speakingLanguage);
   const referer = process.env.APP_URL?.trim() || 'http://localhost:3000';
 
-  const jsonSchemaInstructions = `
+  const buildOpenRouterJsonInstructions = (includeRuleSummaries: boolean) => `
 
 OUTPUT FORMAT (STRICT JSON ONLY — NO MARKDOWN, NO EXTRA TEXT):
 Return a single valid JSON object with this exact shape:
 {
-  "title": "Short test title",
+  "title": "Short test title",${
+    includeRuleSummaries
+      ? `
+  "ruleSummaries": [
+    {
+      "id": "rule_1",
+      "title": "Rule title",
+      "overview": "Clear explanation of the rule and when it is valid",
+      "questionsAnswered": ["Question 1?", "Question 2?"],
+      "whenToUse": ["Condition 1", "Condition 2", "Condition 3"],
+      "tableTitle": "Endings / Patterns Table",
+      "tableColumns": ["Category", "Ending / Form", "Example"],
+      "tableRows": [
+        { "category": "Masculine", "pattern": "-а", "example": "стол → стола" }
+      ]
+    }
+  ],`
+      : ''
+  }
   "questions": [
     {
       "tokens": [
@@ -605,17 +861,25 @@ Return a single valid JSON object with this exact shape:
       "correctOptionId": "a",
       "explanation": "string",
       "grammarNote": "string",
+      "ruleId": "rule_1",
       "isException": false
     }
   ]
 }`;
 
-  const batchPromises = batchSizes.map(async (size, index) => {
+  const batchTasks = batchSizes.map((size, index) => async () => {
     const scenario = BATCH_SCENARIOS[index % BATCH_SCENARIOS.length];
     const includeUiStrings = needsCustomUiStrings && index === 0;
+    const includeRuleSummaries = index === 0;
     const systemInstruction =
-      buildSystemInstruction(req, vocabList, size, scenario, includeUiStrings) +
-      jsonSchemaInstructions;
+      buildSystemInstruction(
+        req,
+        vocabList,
+        size,
+        scenario,
+        includeUiStrings,
+        includeRuleSummaries
+      ) + buildOpenRouterJsonInstructions(includeRuleSummaries);
     const rulesHint =
       req.selectedGrammarRules && req.selectedGrammarRules.length > 0
         ? ` Strictly target ONLY these selected grammar rules: ${req.selectedGrammarRules.join('; ')}.`
@@ -687,7 +951,7 @@ Return a single valid JSON object with this exact shape:
     }
   });
 
-  const batchResults = await Promise.all(batchPromises);
+  const batchResults = await runWithConcurrency(batchTasks, 5);
   return assembleGrammarTest(req, batchResults, model, 'openrouter');
 }
 
@@ -697,7 +961,7 @@ Return a single valid JSON object with this exact shape:
 export async function submitGrammarTestBatch(req: GenerateTestRequest): Promise<BatchJobRecord> {
   const ai = getGeminiClient();
   const model = resolveGeminiModel(req.geminiModel);
-  const totalRequested = Math.max(3, Math.min(40, Math.round(req.totalQuestions)));
+  const totalRequested = Math.max(3, Math.min(MAX_TEST_QUESTIONS, Math.round(req.totalQuestions)));
   const defaultView = Math.max(1, Math.min(totalRequested, Math.round(req.defaultViewCount)));
   const vocabList = parseVocabularyList(req.vocabularyText);
   const batchSizes = computeBatchSizes(totalRequested);
@@ -706,12 +970,14 @@ export async function submitGrammarTestBatch(req: GenerateTestRequest): Promise<
   const inlinedRequests: InlinedRequest[] = batchSizes.map((size, index) => {
     const scenario = BATCH_SCENARIOS[index % BATCH_SCENARIOS.length];
     const includeUiStrings = needsCustomUiStrings && index === 0;
+    const includeRuleSummaries = index === 0;
     const systemInstruction = buildSystemInstruction(
       req,
       vocabList,
       size,
       scenario,
-      includeUiStrings
+      includeUiStrings,
+      includeRuleSummaries
     );
     const rulesHint =
       req.selectedGrammarRules && req.selectedGrammarRules.length > 0
@@ -721,7 +987,7 @@ export async function submitGrammarTestBatch(req: GenerateTestRequest): Promise<
 
     return {
       contents: userPrompt,
-      config: buildRequestConfig(model, systemInstruction, includeUiStrings),
+      config: buildRequestConfig(model, systemInstruction, includeUiStrings, includeRuleSummaries),
     };
   });
 

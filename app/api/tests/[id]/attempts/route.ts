@@ -40,7 +40,7 @@ export async function POST(
     const correctCount = Number(body.correctCount ?? 0);
     const durationSeconds = Math.max(0, Math.round(Number(body.durationSeconds ?? 0)));
 
-    if (!Number.isFinite(totalAnswered) || totalAnswered < 1 || totalAnswered > 100) {
+    if (!Number.isFinite(totalAnswered) || totalAnswered < 1 || totalAnswered > 200) {
       return NextResponse.json({ error: 'Invalid totalAnswered count.' }, { status: 400 });
     }
     if (!Number.isFinite(correctCount) || correctCount < 0 || correctCount > totalAnswered) {
@@ -72,7 +72,7 @@ export async function POST(
       correctCount,
       scorePercent,
       durationSeconds,
-      details: Array.isArray(body.details) ? body.details.slice(0, 100) : undefined,
+      details: Array.isArray(body.details) ? body.details.slice(0, 200) : undefined,
     };
 
     await saveAttemptToDisk(attempt);

@@ -23,6 +23,7 @@ import {
 } from '@/lib/types';
 import { isHebrewLanguage, stripHebrewNikud } from '@/lib/languages';
 import { formatUi } from '@/lib/test-i18n';
+import { getRuleCardLabels, RuleSummaryCard } from './rule-summary-card';
 
 interface TestResultsProps {
   test: GrammarTest;
@@ -84,6 +85,8 @@ export function TestResults({
   const isHebrewLearning = isHebrewLanguage(test.learningLanguage);
   const formatLearningText = (text: string) =>
     isHebrewLearning && !showNikud ? stripHebrewNikud(text) : text;
+  const ruleLabels = getRuleCardLabels(test.speakingLanguage);
+  const ruleSummaries = test.ruleSummaries ?? [];
 
   const questionMap = useMemo(() => {
     const m = new Map<string, GrammarQuestion>();
@@ -400,6 +403,32 @@ export function TestResults({
           </table>
         </div>
       </section>
+
+      {/* Grammar Rule Reference (reuses summaries generated once for the test) */}
+      {ruleSummaries.length > 0 && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
+          <div className="border-b border-slate-100 pb-4 dark:border-slate-800">
+            <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+              {ruleLabels.referenceSectionTitle}
+            </h2>
+            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+              {ruleLabels.referenceSectionSubtitle}
+            </p>
+          </div>
+          <div className="mt-5 space-y-3">
+            {ruleSummaries.map((summary) => (
+              <RuleSummaryCard
+                key={summary.id}
+                summary={summary}
+                speakingLanguage={test.speakingLanguage}
+                formatLearningText={formatLearningText}
+                defaultExpanded={ruleSummaries.length === 1}
+                variant="reference"
+              />
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Answer Review Breakdown */}
       {sessionDetails.length > 0 && (

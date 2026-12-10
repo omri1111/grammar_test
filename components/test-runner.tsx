@@ -30,8 +30,10 @@ import {
 } from '@/lib/client-storage';
 import { isHebrewLanguage, isRtlLanguage, stripHebrewNikud } from '@/lib/languages';
 import { normalizeStudentKey, sanitizeStudentName } from '@/lib/student';
+import { findRuleSummaryForQuestion } from '@/lib/rule-summary';
 import { formatUi, getTestUiStrings } from '@/lib/test-i18n';
 import { CelebrationBurst } from './celebration-burst';
+import { RuleSummaryCard } from './rule-summary-card';
 import { TestResults } from './test-results';
 
 interface TestRunnerProps {
@@ -365,6 +367,9 @@ export function TestRunner({
   const correctOption = currentQuestion?.options.find(
     (o) => o.id === currentQuestion.correctOptionId
   );
+  const activeRuleSummary = currentQuestion
+    ? findRuleSummaryForQuestion(test.ruleSummaries, currentQuestion)
+    : null;
   const progressPercent =
     sessionQuestions.length > 0
       ? Math.round(
@@ -917,6 +922,17 @@ export function TestRunner({
                           />
                         </button>
                       </div>
+
+                      {!isCorrectChoice && activeRuleSummary && (
+                        <RuleSummaryCard
+                          key={`${currentQuestion.id}-${activeRuleSummary.id}`}
+                          summary={activeRuleSummary}
+                          speakingLanguage={test.speakingLanguage}
+                          formatLearningText={formatLearningText}
+                          defaultExpanded
+                          variant="feedback"
+                        />
+                      )}
                     </motion.div>
                   )}
                 </AnimatePresence>

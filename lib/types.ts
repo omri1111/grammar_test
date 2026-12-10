@@ -19,6 +19,23 @@ export interface AnswerOption {
   transcription: string;
 }
 
+export interface GrammarRuleTableRow {
+  category: string;
+  pattern: string;
+  example: string;
+}
+
+export interface GrammarRuleSummary {
+  id: string;
+  title: string;
+  overview: string;
+  questionsAnswered: string[];
+  whenToUse: string[];
+  tableTitle: string;
+  tableColumns: [string, string, string];
+  tableRows: GrammarRuleTableRow[];
+}
+
 export interface GrammarQuestion {
   id: string;
   tokens: GlossToken[];
@@ -27,6 +44,7 @@ export interface GrammarQuestion {
   correctOptionId: string;
   explanation: string;
   grammarNote?: string;
+  ruleId?: string;
   isException?: boolean;
 }
 
@@ -103,6 +121,7 @@ export interface GrammarTest {
   providerUsed: 'gemini-batch' | 'gemini-instant' | 'openrouter';
   createdAt: string;
   questions: GrammarQuestion[];
+  ruleSummaries?: GrammarRuleSummary[];
   selectedGrammarRules?: string[];
   uiStrings?: Partial<TestUiStrings>;
 }

@@ -11,7 +11,7 @@ import { saveTestToDisk } from '@/lib/storage';
 import { AiProvider, CEFRLevel, GenerateTestRequest, GenerationMode } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 120;
+export const maxDuration = 300;
 
 const VALID_LEVELS = new Set<CEFRLevel>(['A1', 'A2', 'B1', 'B2', 'C1', 'C2']);
 
@@ -55,9 +55,9 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    if (!Number.isFinite(totalQuestions) || totalQuestions < 3 || totalQuestions > 40) {
+    if (!Number.isFinite(totalQuestions) || totalQuestions < 3 || totalQuestions > 200) {
       return NextResponse.json(
-        { error: 'Total questions must be between 3 and 40.' },
+        { error: 'Total questions must be between 3 and 200.' },
         { status: 400 }
       );
     }

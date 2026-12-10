@@ -285,7 +285,8 @@ export function TestGenerator({
   };
 
   const handleTotalQuestionsChange = (nextTotal: number) => {
-    const clamped = Math.max(3, Math.min(40, nextTotal));
+    if (!Number.isFinite(nextTotal)) return;
+    const clamped = Math.max(3, Math.min(200, Math.round(nextTotal)));
     setTotalQuestions(clamped);
     if (defaultViewCount > clamped) {
       setDefaultViewCount(clamped);
@@ -293,7 +294,8 @@ export function TestGenerator({
   };
 
   const handleDefaultViewChange = (nextView: number) => {
-    const clamped = Math.max(1, Math.min(totalQuestions, nextView));
+    if (!Number.isFinite(nextView)) return;
+    const clamped = Math.max(1, Math.min(totalQuestions, Math.round(nextView)));
     setDefaultViewCount(clamped);
   };
 
@@ -649,25 +651,31 @@ export function TestGenerator({
                   >
                     Total Questions in Bank
                   </label>
-                  <span className="font-mono text-sm font-semibold tabular-nums text-sky-700 dark:text-sky-400">
-                    {totalQuestions}
-                  </span>
+                  <input
+                    type="number"
+                    min={3}
+                    max={200}
+                    value={totalQuestions}
+                    onChange={(e) => handleTotalQuestionsChange(Number(e.target.value))}
+                    aria-label="Total questions in bank"
+                    className="h-7 w-16 rounded-md border border-slate-300 bg-white px-2 text-right font-mono text-sm font-semibold tabular-nums text-sky-700 focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-sky-400"
+                  />
                 </div>
                 <input
                   id="total-questions"
                   type="range"
-                  min={5}
-                  max={40}
+                  min={3}
+                  max={200}
                   step={1}
                   value={totalQuestions}
                   onChange={(e) => handleTotalQuestionsChange(Number(e.target.value))}
                   className="h-2 w-full cursor-pointer accent-sky-600 dark:accent-sky-400"
                 />
                 <div className="flex justify-between font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500">
-                  <span>5</span>
-                  <span>15</span>
-                  <span>30</span>
-                  <span>40 max</span>
+                  <span>3</span>
+                  <span>50</span>
+                  <span>100</span>
+                  <span>200 max</span>
                 </div>
               </div>
 
@@ -679,9 +687,20 @@ export function TestGenerator({
                   >
                     Default Questions per Test
                   </label>
-                  <span className="font-mono text-sm font-semibold tabular-nums text-sky-700 dark:text-sky-400">
-                    {defaultViewCount} / {totalQuestions}
-                  </span>
+                  <div className="flex items-center gap-1 font-mono text-sm font-semibold tabular-nums text-sky-700 dark:text-sky-400">
+                    <input
+                      type="number"
+                      min={1}
+                      max={totalQuestions}
+                      value={defaultViewCount}
+                      onChange={(e) => handleDefaultViewChange(Number(e.target.value))}
+                      aria-label="Default questions per test"
+                      className="h-7 w-16 rounded-md border border-slate-300 bg-white px-2 text-right font-mono text-sm font-semibold tabular-nums text-sky-700 focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-sky-400"
+                    />
+                    <span className="text-xs font-normal text-slate-400 dark:text-slate-500">
+                      / {totalQuestions}
+                    </span>
+                  </div>
                 </div>
                 <input
                   id="default-view-count"
